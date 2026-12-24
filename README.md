@@ -2,9 +2,9 @@
 
 An ASCOM telescope driver for Takahashi Temma and Temma 2 equatorial mounts. The driver is a C# local COM server that retains the native Temma serial protocol while replacing the original VB6/ActiveX implementation.
 
-Current version: **1.0.31**
+Current version: **1.0.32**
 
-[Download the Windows installer](https://github.com/CCDASTRO/ASCOM.CCDASTRO.Temma/releases/download/v1.0.31/CCDASTRO.Temma.Setup.msi)
+[Download the Windows installer](https://github.com/CCDASTRO/ASCOM.CCDASTRO.Temma/releases/download/v1.0.32/CCDASTRO.Temma.Setup.msi)
 
 ## What it supports
 
@@ -139,6 +139,16 @@ The driver follows the Temma command/reply model:
 - `PS` aborts a slew and is sent without waiting for a reply.
 
 Slew completion is determined from observed settled mount motion rather than requiring an unrealistically exact target-coordinate match. This matches the proven behavior of the original VB6 driver and accommodates normal encoder resolution and pointing error.
+
+## Changes in 1.0.32
+
+- Refreshes manual motion commands every 500 ms to address the approximately two-second stop reported on the EM-200 Temma2 Jr.
+- Tracks RA and DEC separately. A zero-rate command stops the requested axis, and simultaneous movement uses one shared speed. Abort, park, disconnect, and disposal cancel the applicable refreshes.
+- Shows the installed version in Temma Setup and adds a Check for Updates button that opens GitHub Releases.
+- Adds manual-motion diagnostic tracing and a two-second watchdog to the Arduino simulator.
+
+Release/x86 regressions and MSI prerequisite, extraction, and setup-dialog layout checks passed. Manual movement and NINA automatic Three Point Polar Alignment also passed with the local simulator. Physical validation with an EM-200 Temma2 Jr. is pending. See the [mount test checklist](docs/validation/v1.0.32.md).
+
 
 ## Changes in 1.0.31
 
