@@ -597,7 +597,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
             // 
             // btnOK
             // 
-            this.btnOK.Location = new System.Drawing.Point(268, 396);
+            this.btnOK.Location = new System.Drawing.Point(268, 443);
             this.btnOK.Name = "btnOK";
             this.btnOK.Size = new System.Drawing.Size(75, 28);
             this.btnOK.TabIndex = 5;
@@ -607,7 +607,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
             // btnCancel
             // 
             this.btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-            this.btnCancel.Location = new System.Drawing.Point(401, 396);
+            this.btnCancel.Location = new System.Drawing.Point(401, 443);
             this.btnCancel.Name = "btnCancel";
             this.btnCancel.Size = new System.Drawing.Size(75, 28);
             this.btnCancel.TabIndex = 6;
@@ -620,15 +620,15 @@ namespace ASCOM.CCDASTROTemma.Telescope
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(525, 440);
+            this.ClientSize = new System.Drawing.Size(525, 484);
             this.Controls.Add(this.grpMountSetup);
             this.Controls.Add(this.grpParkSettings);
             this.Controls.Add(this.grpSiteInfo);
             this.Controls.Add(this.grpOrientation);
             this.Controls.Add(this.grpTelescopeSetup);
-            this.btnCheckForUpdates.Location = new System.Drawing.Point(12, 396);
+            this.btnCheckForUpdates.Location = new System.Drawing.Point(12, 443);
             this.btnCheckForUpdates.Name = "btnCheckForUpdates";
-            this.btnCheckForUpdates.Size = new System.Drawing.Size(148, 32);
+            this.btnCheckForUpdates.Size = new System.Drawing.Size(148, 28);
             this.btnCheckForUpdates.TabIndex = 7;
             this.btnCheckForUpdates.Text = "Check for Updates";
             this.btnCheckForUpdates.UseVisualStyleBackColor = true;
