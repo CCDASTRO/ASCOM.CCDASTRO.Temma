@@ -12,6 +12,7 @@ using ASCOM.LocalServer;
 using ASCOM.Utilities;
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -38,7 +39,37 @@ namespace ASCOM.CCDASTROTemma.Telescope
         private bool tracking;
         private bool isParked;
         private volatile bool pulseGuiding;
-        private readonly object pulseGuideLock = new object();
+        private static readonly ManualMotion manualMotion = new ManualMotion();
+        private static readonly object pulseGuideLock = manualMotion.Gate;
+        private static readonly HashSet<Telescope> pulseClients = new HashSet<Telescope>();
+        private static Telescope gotoOwner;
+        private static Telescope parkOwner;
+        private static bool parkedForMotion;
+
+        private static Telescope ActiveGoto
+        {
+            get
+            {
+                Telescope owner = Volatile.Read(ref gotoOwner);
+                return owner != null && owner.isSlewing ? owner : null;
+            }
+        }
+
+        private void UpdatePulseGuiding(bool active)
+        {
+            pulseGuiding = active;
+            if (active) pulseClients.Add(this);
+            else pulseClients.Remove(this);
+        }
+
+        private void SendManualCommand(string command) { SendBlindTemmaCommand(command); }
+        private void TraceManualMotion(string message) { LogMessage("MoveAxis", message); }
+
+        private void CancelOwnedManualMotion(string reason)
+        {
+            try { manualMotion.Cancel(this, SendManualCommand, TraceManualMotion, reason); }
+            catch (Exception ex) { TraceManualMotion(reason + " stop failed: " + ex.Message); }
+        }
         private CancellationTokenSource pulseGuideRaCancellation;
         private CancellationTokenSource pulseGuideDecCancellation;
         private string pulseGuideRaCommand;
@@ -150,25 +181,21 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
         protected virtual void Dispose(bool disposing)
         {
-            if (disposedValue) return;
+            lock (manualMotion.Gate)
+            {
+                if (disposedValue) return;
+                disposedValue = true;
+                if (disposing && connectedState)
+                {
+                    try { DisconnectFromMount(); }
+                    catch (Exception ex) { LogMessage("Dispose", ex.Message); }
+                }
+            }
 
             if (disposing)
             {
                 CancelSlewStartVerification();
                 lock (coordinateUpdateLock) { isSlewing = false; }
-                if (connectedState)
-                {
-                    try
-                    {
-                        CancelPulseGuide(true);
-                        SharedResources.ReleaseConnection();
-                    }
-                    catch
-                    {
-                    }
-                    connectedState = false;
-                }
-
                 if (tl != null)
                 {
                     tl.Enabled = false;
@@ -177,7 +204,6 @@ namespace ASCOM.CCDASTROTemma.Telescope
                 }
             }
 
-            disposedValue = true;
             Server.ExitIf();
         }
 
@@ -246,9 +272,16 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
                 if (value)
                 {
-                    ConnectToMount();
-                    ResetTargetCoordinates();
-                    connectedState = true;
+                    lock (manualMotion.Gate)
+                    {
+                        if (disposedValue) throw new ObjectDisposedException(nameof(Telescope));
+                        if (connectedState) return;
+                        bool newPhysicalConnection = !SharedResources.Connected;
+                        ConnectToMount();
+                        if (newPhysicalConnection) parkedForMotion = isParked;
+                        ResetTargetCoordinates();
+                        connectedState = true;
+                    }
                 }
                 else
                 {
@@ -320,7 +353,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
                     UpdateCoordinates();
                 }
 
-                return isSlewing;
+                return isSlewing || manualMotion.Active || ActiveGoto != null;
             }
         }
 
@@ -394,13 +427,19 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
         public void AbortSlew()
         {
-            CheckConnected("AbortSlew");
-            if (isParked) throw new ParkedException("The mount is parked.");
-            CancelPulseGuide(true);
-            CancelSlewStartVerification();
-            SendBlindTemmaCommand(TemmaProtocol.BuildAbortCommand());
-            isSlewing = false;
-            ResetSlewCompletionTracking();
+            lock (manualMotion.Gate)
+            {
+                CheckConnected("AbortSlew");
+                if (isParked) throw new ParkedException("The mount is parked.");
+                Telescope owner = ActiveGoto ?? this;
+                owner.CancelSlewStartVerification();
+                owner.isSlewing = false;
+                owner.ResetSlewCompletionTracking();
+                foreach (Telescope guide in new List<Telescope>(pulseClients))
+                    guide.CancelPulseGuide(true);
+                try { manualMotion.Cancel(null, SendManualCommand, TraceManualMotion, "abort"); }
+                finally { SendBlindTemmaCommand(TemmaProtocol.BuildAbortCommand()); }
+            }
 
             // PS is the only reliable abort command across the tested Temma
             // controllers. Some firmwares do not reply to the documented S
@@ -442,14 +481,23 @@ namespace ASCOM.CCDASTROTemma.Telescope
             TargetRightAscension = rightAscension;
             TargetDeclination = declination;
 
-            CancelSlewStartVerification();
-            SendTemmaGotoOrThrow(rightAscension, declination);
-            ResetSlewCompletionTracking();
-            isSlewing = true;
-
             int generation;
-            lock (slewVerificationLock)
-                generation = ++slewVerificationGeneration;
+            lock (manualMotion.Gate)
+            {
+                CheckConnected("SlewToCoordinatesAsync");
+                if (isParked || parkedForMotion) throw new ParkedException("The mount is parked.");
+                if (manualMotion.Active || ActiveGoto != null || isSlewing ||
+                    (parkOwner != null && parkOwner != this))
+                    throw new ASCOM.InvalidOperationException("The mount is already moving or parking. Stop motion before requesting a GOTO.");
+
+                CancelSlewStartVerification();
+                SendTemmaGotoOrThrow(rightAscension, declination);
+                ResetSlewCompletionTracking();
+                isSlewing = true;
+                Volatile.Write(ref gotoOwner, this);
+                lock (slewVerificationLock)
+                    generation = ++slewVerificationGeneration;
+            }
 
             Task.Run(() => VerifySlewStartedAsync(
                 generation, startRa, startDec, rightAscension, declination));
@@ -717,13 +765,20 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
         private void DisconnectFromMount()
         {
-            CancelPulseGuide(true);
-            SharedResources.ReleaseConnection();
+            lock (manualMotion.Gate)
+            {
+                if (!connectedState) return;
+                CancelSlewStartVerification();
+                CancelOwnedManualMotion("disconnect");
+                CancelPulseGuide(true);
+                connectedState = false;
+                SharedResources.ReleaseConnection();
 
-            tracking = false;
-            isSlewing = false;
-            ResetSlewCompletionTracking();
-            pulseGuiding = false;
+                tracking = false;
+                isSlewing = false;
+                if (gotoOwner == this) Volatile.Write(ref gotoOwner, null);
+                ResetSlewCompletionTracking();
+            }
 
             LogMessage("Disconnect", "Disconnected");
         }
@@ -989,22 +1044,28 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
                     if (attempt < SlewStartMaximumAttempts)
                     {
-                        if (!IsSlewVerificationCurrent(generation)) return;
-                        SendTemmaGotoOrThrow(targetRa, targetDec);
-                        isSlewing = true;
+                        lock (manualMotion.Gate)
+                        {
+                            if (!IsSlewVerificationCurrent(generation) || !Connected || !isSlewing) return;
+                            SendTemmaGotoOrThrow(targetRa, targetDec);
+                        }
                     }
                 }
 
-                if (!IsSlewVerificationCurrent(generation)) return;
-                LogMessage("SlewVerify", "Mount failed to begin moving after 5 accepted GOTO attempts. Sending PS.");
-                SendBlindTemmaCommand(TemmaProtocol.BuildAbortCommand());
-                isSlewing = false;
-                ResetSlewCompletionTracking();
+                lock (manualMotion.Gate)
+                {
+                    if (!IsSlewVerificationCurrent(generation) || !isSlewing) return;
+                    LogMessage("SlewVerify", "Mount failed to begin moving after 5 accepted GOTO attempts. Sending PS.");
+                    SendBlindTemmaCommand(TemmaProtocol.BuildAbortCommand());
+                    isSlewing = false;
+                    ResetSlewCompletionTracking();
+                }
             }
             catch (Exception ex)
             {
-                if (IsSlewVerificationCurrent(generation))
+                lock (manualMotion.Gate)
                 {
+                    if (!IsSlewVerificationCurrent(generation) || !isSlewing) return;
                     isSlewing = false;
                     ResetSlewCompletionTracking();
                     LogMessage("SlewVerify", "Slew-start verification failed: " + ex);
@@ -1554,11 +1615,12 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
             if (axis == TelescopeAxes.axisTertiary)
                 throw new MethodNotImplementedException("MoveAxis axisTertiary");
+            if (axis != TelescopeAxes.axisPrimary && axis != TelescopeAxes.axisSecondary)
+                throw new InvalidValueException("Axis", axis.ToString(), "axisPrimary or axisSecondary");
 
             if (rate == 0.0)
             {
-                SendBlindTemmaCommand("M@");
-                isSlewing = false;
+                ChangeManualAxis(axis, '@');
                 return;
             }
 
@@ -1590,8 +1652,26 @@ namespace ASCOM.CCDASTROTemma.Telescope
                 command = rate > 0.0 ? (highSpeed ? "ME" : "MB")
                                      : (highSpeed ? "MC" : "MD");
 
-            SendBlindTemmaCommand(command);
-            isSlewing = true;
+            ChangeManualAxis(axis, command[1]);
+        }
+
+        private void ChangeManualAxis(TelescopeAxes axis, char bits)
+        {
+            lock (manualMotion.Gate)
+            {
+                CheckConnected("MoveAxis");
+                if (isParked || parkedForMotion) throw new ParkedException("The mount is parked.");
+                if (bits != '@' && (ActiveGoto != null || isSlewing || pulseClients.Count != 0 || parkOwner != null))
+                    throw new ASCOM.InvalidOperationException("MoveAxis cannot start during a GOTO, pulse guide, or park operation.");
+                try
+                {
+                    manualMotion.SetAxis(this, axis == TelescopeAxes.axisPrimary, bits, SendManualCommand, TraceManualMotion);
+                }
+                catch (System.InvalidOperationException ex)
+                {
+                    throw new ASCOM.InvalidOperationException(ex.Message);
+                }
+            }
         }
 
         public void PulseGuide(GuideDirections direction, int duration)
@@ -1638,6 +1718,10 @@ namespace ASCOM.CCDASTROTemma.Telescope
             CancellationTokenSource cancellation;
             lock (pulseGuideLock)
             {
+                CheckConnected("PulseGuide");
+                if (isParked || parkedForMotion) throw new ParkedException("The mount is parked.");
+                if (manualMotion.Active || ActiveGoto != null || parkOwner != null)
+                    throw new ASCOM.InvalidOperationException("PulseGuide cannot start while the mount is moving or parking.");
                 CancellationTokenSource activeAxisCancellation =
                     pulseAxis == PulseGuideAxis.RightAscension
                         ? pulseGuideRaCancellation
@@ -1648,7 +1732,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
                 cancellation = new CancellationTokenSource();
                 SetPulseGuideAxisState(pulseAxis, cancellation, directionCommand);
-                pulseGuiding = true;
+                UpdatePulseGuiding(true);
 
                 try
                 {
@@ -1659,7 +1743,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
                 catch
                 {
                     ClearPulseGuideAxisState(pulseAxis, cancellation);
-                    pulseGuiding = pulseGuideRaCancellation != null || pulseGuideDecCancellation != null;
+                    UpdatePulseGuiding(pulseGuideRaCancellation != null || pulseGuideDecCancellation != null);
                     cancellation.Dispose();
                     throw;
                 }
@@ -1697,7 +1781,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
                 lock (pulseGuideLock)
                 {
                     ClearPulseGuideAxisState(pulseAxis, cancellation);
-                    pulseGuiding = pulseGuideRaCancellation != null || pulseGuideDecCancellation != null;
+                    UpdatePulseGuiding(pulseGuideRaCancellation != null || pulseGuideDecCancellation != null);
                 }
                 cancellation.Dispose();
             }
@@ -1724,7 +1808,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
                 if (pulseGuideDecCancellation != null)
                     SendBlindTemmaCommand(pulseGuideDecCommand);
 
-                pulseGuiding = pulseGuideRaCancellation != null || pulseGuideDecCancellation != null;
+                UpdatePulseGuiding(pulseGuideRaCancellation != null || pulseGuideDecCancellation != null);
             }
         }
 
@@ -1750,7 +1834,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
                     }
                 }
                 catch { }
-                pulseGuiding = pulseGuideRaCancellation != null || pulseGuideDecCancellation != null;
+                UpdatePulseGuiding(pulseGuideRaCancellation != null || pulseGuideDecCancellation != null);
             }
         }
 
@@ -1813,7 +1897,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
                 pulseGuideDecCancellation = null;
                 pulseGuideRaCommand = null;
                 pulseGuideDecCommand = null;
-                pulseGuiding = false;
+                UpdatePulseGuiding(false);
             }
 
             try { if (raCancellation != null) raCancellation.Cancel(); } catch { }
@@ -1833,7 +1917,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
         public void SetPark()
         {
             CheckConnected("SetPark");
-            if (isSlewing) throw new InvalidOperationException("Cannot set the park position while slewing.");
+            if (Slewing) throw new InvalidOperationException("Cannot set the park position while slewing.");
 
             ReadMountCoordinatesOrThrow();
             double azimuth;
@@ -1903,12 +1987,23 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
         public void Park()
         {
-            CheckConnected("Park");
-            if (isParked) return;
-            CancelSlewStartVerification();
+            lock (manualMotion.Gate)
+            {
+                CheckConnected("Park");
+                if (isParked || parkedForMotion) return;
+                if (parkOwner != null) throw new ASCOM.InvalidOperationException("The mount is already parking.");
+                parkOwner = this;
+            }
+            try { ParkMount(); }
+            finally { lock (manualMotion.Gate) parkOwner = null; }
+        }
 
-            if (isSlewing)
-                AbortSlew();
+        private void ParkMount()
+        {
+            bool mustAbort;
+            lock (manualMotion.Gate)
+                mustAbort = isSlewing || ActiveGoto != null || manualMotion.Active || pulseClients.Count != 0;
+            if (mustAbort) AbortSlew();
 
             // ParkCurrentPosition matches the old driver's "Park Current"
             // option. Otherwise move to the configured physical park position.
@@ -1932,7 +2027,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
 
             if (tracking) Tracking = false;
 
-            isParked = true;
+            lock (manualMotion.Gate) parkedForMotion = isParked = true;
             settings.IsParked = true;
             LogMessage("Park", string.Format("Parked at Az={0:F4}, Alt={1:F4}, HA={2:F4}, Pier={3}.",
                 settings.ParkAzimuth, settings.ParkAltitude, settings.ParkHourAngle, settings.ParkPierSide));
@@ -1966,6 +2061,7 @@ namespace ASCOM.CCDASTROTemma.Telescope
                 settings.IsParked = false;
                 if (settings.TrackingWasEnabledBeforePark)
                     Tracking = true;
+                lock (manualMotion.Gate) parkedForMotion = false;
                 LogMessage("Unpark", string.Format("Restored RA={0:F6}, Dec={1:F6} from saved park position.", referenceRa, referenceDec));
             }
             catch

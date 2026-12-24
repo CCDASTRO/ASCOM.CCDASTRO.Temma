@@ -16,6 +16,10 @@ SetField 'slewCompletionLock' ([object]::new())
 SetField 'slewVerificationLock' ([object]::new())
 SetField 'connectedState' $true
 SetField 'isSlewing' $true
+$move = $type.GetMethod('MoveAxis')
+$axis = [Enum]::Parse($move.GetParameters()[0].ParameterType, 'axisPrimary')
+[void]$move.Invoke($driver, @($axis, [double]0))
+Assert (GetField 'isSlewing') 'An inactive manual-axis stop interrupted GOTO state'
 [void](Call 'ConfirmSlewStarted' @())
 [void](Call 'AcceptCoordinateSample' @([double]5,[double]20))
 [void](Call 'AcceptCoordinateSample' @([double]5,[double]20))

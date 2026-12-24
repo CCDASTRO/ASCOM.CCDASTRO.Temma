@@ -86,6 +86,7 @@
       <DependentUpon>SetupDialogForm.cs</DependentUpon>
     </Compile>
     <Compile Include="TelescopeDriver\TelescopeDriver.cs" />
+    <Compile Include="TelescopeDriver\ManualMotion.cs" />
     <Compile Include="TelescopeDriver\Rates.cs" />
     <Compile Include="frmMain.cs">
       <SubType>Form</SubType>
