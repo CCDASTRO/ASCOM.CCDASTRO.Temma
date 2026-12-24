@@ -1,4 +1,4 @@
-﻿namespace ASCOM.CCDASTROTemma.Telescope
+namespace ASCOM.CCDASTROTemma.Telescope
 {
     partial class SetupDialogForm
     {
@@ -44,6 +44,7 @@
         private System.Windows.Forms.RadioButton optCounterweightWest;
 
         private System.Windows.Forms.Button btnOK;
+        private System.Windows.Forms.Button btnCheckForUpdates;
         private System.Windows.Forms.Button btnCancel;
 
         protected override void Dispose(bool disposing)
@@ -104,6 +105,7 @@
             this.nudCentralObstruction = new System.Windows.Forms.NumericUpDown();
             this.nudFocalLength = new System.Windows.Forms.NumericUpDown();
             this.btnOK = new System.Windows.Forms.Button();
+            this.btnCheckForUpdates = new System.Windows.Forms.Button();
             this.btnCancel = new System.Windows.Forms.Button();
             this.grpMountSetup.SuspendLayout();
             this.grpParkSettings.SuspendLayout();
@@ -624,6 +626,14 @@
             this.Controls.Add(this.grpSiteInfo);
             this.Controls.Add(this.grpOrientation);
             this.Controls.Add(this.grpTelescopeSetup);
+            this.btnCheckForUpdates.Location = new System.Drawing.Point(12, 396);
+            this.btnCheckForUpdates.Name = "btnCheckForUpdates";
+            this.btnCheckForUpdates.Size = new System.Drawing.Size(148, 32);
+            this.btnCheckForUpdates.TabIndex = 7;
+            this.btnCheckForUpdates.Text = "Check for Updates";
+            this.btnCheckForUpdates.UseVisualStyleBackColor = true;
+            this.btnCheckForUpdates.Click += new System.EventHandler(this.btnCheckForUpdates_Click);
+            this.Controls.Add(this.btnCheckForUpdates);
             this.Controls.Add(this.btnOK);
             this.Controls.Add(this.btnCancel);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;

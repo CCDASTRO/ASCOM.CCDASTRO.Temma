@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.IO.Ports;
 using System.Linq;
@@ -26,6 +26,8 @@ namespace ASCOM.CCDASTROTemma.Telescope
             this.StartPosition = FormStartPosition.CenterScreen;
             this.ShowInTaskbar = false;
             this.Shown += SetupDialogForm_Shown;
+
+            Text += " v" + typeof(Telescope).Assembly.GetName().Version.ToString(3);
 
             settings = new DriverSettings(progId);
             LoadSettings();
@@ -162,6 +164,24 @@ namespace ASCOM.CCDASTROTemma.Telescope
             DialogResult = DialogResult.OK;
             Close();
         }
+
+        private void btnCheckForUpdates_Click(object sender, EventArgs e)
+        {
+            const string releasesUrl = "https://github.com/CCDASTRO/ASCOM.CCDASTRO.Temma/releases";
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(releasesUrl)
+                {
+                    UseShellExecute = true
+                })?.Dispose();
+            }
+            catch (Win32Exception)
+            {
+                MessageBox.Show(this, "Windows could not open the browser. Visit " + releasesUrl,
+                    "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
 
         private void btnCancel_Click(object sender, EventArgs e)
         {
